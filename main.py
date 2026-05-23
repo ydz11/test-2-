@@ -46,13 +46,22 @@ RATING_THRESHOLD = 4
 MAX_HISTORY_LEN = 300
 MIN_USER_INTERACTIONS = 10
 MIN_ITEM_INTERACTIONS = 5
-GRID = {
-    "factor": [8,16],
+BASELINE_CONFIG = {
+    "factor": 16,
+    "lr": 1e-4,
+    "dropout": 0.2,
+    "sasrec_num_neg": 5,
+    "neighbor_k": 10,
+    "num_layers": 2,
+}
+
+PROPOSED_GRID = {
+    "factor": [8, 16],
     "lr": [1e-4],
-    "dropout": [0.8],
+    "dropout": [0.2, 0.3],
     "sasrec_num_neg": [5],
-    "neighbor_k": [10],
-    "num_layers": [2,]
+    "neighbor_k": [5, 10],
+    "num_layers": [2],
 }
 
 
@@ -249,11 +258,12 @@ def main():
         user_history[int(user_id)] = group.sort_values("timestamp").tail(SASREC_MAXLEN)["item_id"].astype(int).tolist()
 
     print("\n--- Step 1: Computing neighbors ---")
+    max_neighbor_k = max([BASELINE_CONFIG["neighbor_k"]] + PROPOSED_GRID["neighbor_k"])
     user_neighbors, item_neighbors = build_neighbor_dicts(
         train_uir=train_uir,
         n_users=n_users,
         n_items=n_items,
-        k=max(GRID["neighbor_k"]),
+        k=max_neighbor_k,
         max_history_len=MAX_HISTORY_LEN,
     )
 
@@ -273,22 +283,151 @@ def main():
 
     all_tuning_results = []
     best_per_model = {}
-    grid_keys = list(GRID.keys())
-    grid_values = list(GRID.values())
+
+    print(f"\n{'=' * 60}")
+    print("Training baseline models with paper hyperparameters")
+    print(f"{'=' * 60}")
+
+    baseline_sasrec_train_dataset = SasRecTrainDataset(
+        user_history=user_history,
+        n_users=n_users,
+        n_items=n_items,
+        max_len=SASREC_MAXLEN,
+        sasrec_num_neg=BASELINE_CONFIG["sasrec_num_neg"],
+        seed=42,
+    )
+    user_emb, item_emb = pretrain_sasrec(
+        train_dataset=baseline_sasrec_train_dataset,
+        user_history=user_history,
+        n_users=n_users,
+        n_items=n_items,
+        device=DEVICE,
+        hidden_units=BASELINE_CONFIG["factor"],
+        max_len=SASREC_MAXLEN,
+        num_blocks=2,
+        num_heads=1,
+        dropout_rate=0.2,
+        batch_size=SASREC_BATCH_SIZE,
+        lr=1e-3,
+        epochs=SASREC_EPOCHS,
+    )
+
+    for name in ["MF", "NCF", "SASRec-NCF"]:
+        if name == "MF":
+            model = MF(
+                n_users,
+                n_items,
+                embedding_dim=BASELINE_CONFIG["factor"]
+            )
+        elif name == "NCF":
+            model = NCF(
+                n_users,
+                n_items,
+                embedding_dim=BASELINE_CONFIG["factor"],
+                hidden_dims=[
+                    BASELINE_CONFIG["factor"] * 4,
+                    BASELINE_CONFIG["factor"] * 2,
+                    BASELINE_CONFIG["factor"],
+                ]
+            )
+        else:
+            model = SASRecNCF(
+                user_emb,
+                item_emb,
+                hidden_dims=[
+                    BASELINE_CONFIG["factor"] * 4,
+                    BASELINE_CONFIG["factor"] * 2,
+                    BASELINE_CONFIG["factor"],
+                ],
+                freeze_pretrained=False,
+            )
+
+        print("\n" + "=" * 80)
+        print(f"Training Model: {name} | paper hyperparameters")
+        print("=" * 80)
+
+        trained_model, val_mse = train_rating_model(
+            model,
+            train_dataset,
+            valid_rating_dataset,
+            valid_df,
+            valid_usr_2_candidates,
+            name,
+            lr=BASELINE_CONFIG["lr"]
+        )
+
+        valid_metrics = evaluate_model(
+            trained_model,
+            valid_usr_2_candidates,
+            pd.concat([valid_df, test_df], ignore_index=True),
+            EVAL_KS,
+            DEVICE,
+            debug=True
+        )
+
+        test_metrics = evaluate_model(
+            trained_model,
+            test_usr_2_candidates,
+            pd.concat([valid_df, test_df], ignore_index=True),
+            EVAL_KS,
+            DEVICE,
+            debug=True
+        )
+
+        valid_hr = valid_metrics[TOP_K]["hr"]
+        valid_ndcg = valid_metrics[TOP_K]["ndcg"]
+        test_hr = test_metrics[TOP_K]["hr"]
+        test_ndcg = test_metrics[TOP_K]["ndcg"]
+
+        result_row = {
+            "config_idx": 0,
+            "model": name,
+            "search_type": "paper_setting",
+            **BASELINE_CONFIG,
+            "valid_mse": val_mse,
+            "valid_metrics": valid_metrics,
+            "test_metrics": test_metrics,
+            "valid_hr": valid_hr,
+            "valid_ndcg": valid_ndcg,
+            "test_hr": test_hr,
+            "test_ndcg": test_ndcg,
+        }
+
+        all_tuning_results.append(result_row)
+        best_per_model[name] = result_row.copy()
+
+        print("\n[Validation]")
+        print(f"  MSE        : {val_mse:.6f}")
+        print(f"  HR@{TOP_K:<2}     : {valid_hr:.4f}")
+        print(f"  NDCG@{TOP_K:<2}   : {valid_ndcg:.4f}")
+
+        print("\n[Test]")
+        print(f"  HR@{TOP_K:<2}     : {test_hr:.4f}")
+        print(f"  NDCG@{TOP_K:<2}   : {test_ndcg:.4f}")
+
+        print("\n[Multi-K Validation]")
+        for k in EVAL_KS:
+            print(f"  K={k}: HR={valid_metrics[k]['hr']:.4f}, NDCG={valid_metrics[k]['ndcg']:.4f}")
+
+        print("\n[Multi-K Test]")
+        for k in EVAL_KS:
+            print(f"  K={k}: HR={test_metrics[k]['hr']:.4f}, NDCG={test_metrics[k]['ndcg']:.4f}")
+        print("=" * 80)
+
+    grid_keys = list(PROPOSED_GRID.keys())
+    grid_values = list(PROPOSED_GRID.values())
     total_configs = np.prod([len(v) for v in grid_values])
     print(f"\n{'=' * 60}")
-    print(f"GridSearch: {total_configs} total configurations")
+    print(f"GridSearch for our models only: {total_configs} total configurations")
     print(f"{'=' * 60}")
 
     for config_idx, combo in enumerate(grid_product(*grid_values), start=1):
         config = dict(zip(grid_keys, combo))
-        factor = config["factor"]
-        emb_dim = factor
-        mlp_layers = [emb_dim]*config["num_layers"]
+        config["search_type"] = "grid_search"
         print(f"\n{'=' * 60}")
         print(f"[Config {config_idx}/{total_configs}] {config}")
         print(f"{'=' * 60}")
-        print(f"\n--- Step 2: Pretraining SASRec (dim={emb_dim}, sasrec_num_neg={config['sasrec_num_neg']}) ---")
+        print(f"\n--- Step 2: Pretraining SASRec (dim={config['factor']}, sasrec_num_neg={config['sasrec_num_neg']}) ---")
 
         sasrec_train_dataset = SasRecTrainDataset(
             user_history=user_history,
@@ -304,7 +443,7 @@ def main():
             n_users=n_users,
             n_items=n_items,
             device=DEVICE,
-            hidden_units=emb_dim,
+            hidden_units=config["factor"],
             max_len=SASREC_MAXLEN,
             num_blocks=2,
             num_heads=1,
@@ -314,130 +453,89 @@ def main():
             epochs=SASREC_EPOCHS,
         )
 
-        models = {
-            "MF": MF(n_users, n_items, embedding_dim=emb_dim),
-            "NCF": NCF(n_users, n_items, embedding_dim=emb_dim, hidden_dims=mlp_layers),
-            "SASRec-NCF": SASRecNCF(user_emb, item_emb, hidden_dims=mlp_layers, freeze_pretrained=False),
-            "NeighborAware": NeighborAware(
-                user_emb, item_emb, user_neighbors, item_neighbors, n_users, n_items,
-                k=config["neighbor_k"], freeze_pretrained=False, dropout=config["dropout"]
-            ),
+        model = NeighborAware(
+            user_emb, item_emb, user_neighbors, item_neighbors, n_users, n_items,
+            k=config["neighbor_k"], freeze_pretrained=False, dropout=config["dropout"]
+        )
+
+        print("\n" + "=" * 80)
+        print(f"Training Model: NeighborAware | Config #{config_idx}")
+        print("=" * 80)
+
+        trained_model, val_mse = train_rating_model(
+            model,
+            train_dataset,
+            valid_rating_dataset,
+            valid_df,
+            valid_usr_2_candidates,
+            f"NeighborAware-cfg{config_idx}",
+            lr=config["lr"]
+        )
+
+        valid_metrics = evaluate_model(
+            trained_model,
+            valid_usr_2_candidates,
+            pd.concat([valid_df, test_df], ignore_index=True),
+            EVAL_KS,
+            DEVICE,
+            debug=True
+        )
+
+        test_metrics = evaluate_model(
+            trained_model,
+            test_usr_2_candidates,
+            pd.concat([valid_df, test_df], ignore_index=True),
+            EVAL_KS,
+            DEVICE,
+            debug=True
+        )
+
+        valid_hr = valid_metrics[TOP_K]["hr"]
+        valid_ndcg = valid_metrics[TOP_K]["ndcg"]
+        test_hr = test_metrics[TOP_K]["hr"]
+        test_ndcg = test_metrics[TOP_K]["ndcg"]
+
+        result_row = {
+            "config_idx": config_idx,
+            "model": "NeighborAware",
+            **config,
+            "valid_mse": val_mse,
+            "valid_metrics": valid_metrics,
+            "test_metrics": test_metrics,
+            "valid_hr": valid_hr,
+            "valid_ndcg": valid_ndcg,
+            "test_hr": test_hr,
+            "test_ndcg": test_ndcg,
         }
 
-        def format_multi_k(metrics, ks):
-            return " | ".join(
-                f"K={k}: HR={metrics[k]['hr']:.4f}, "
-                f"NDCG={metrics[k]['ndcg']:.4f}"
-                for k in ks
-            )
+        all_tuning_results.append(result_row)
 
+        if (
+            "NeighborAware" not in best_per_model
+            or val_mse < best_per_model["NeighborAware"]["valid_mse"]
+        ):
+            best_per_model["NeighborAware"] = result_row.copy()
 
-        for name, model in models.items():
+        print("\n[Validation]")
+        print(f"  MSE        : {val_mse:.6f}")
+        print(f"  HR@{TOP_K:<2}     : {valid_hr:.4f}")
+        print(f"  NDCG@{TOP_K:<2}   : {valid_ndcg:.4f}")
 
-            print("\n" + "=" * 80)
-            print(f"Training Model: {name} | Config #{config_idx}")
-            print("=" * 80)
+        print("\n[Test]")
+        print(f"  HR@{TOP_K:<2}     : {test_hr:.4f}")
+        print(f"  NDCG@{TOP_K:<2}   : {test_ndcg:.4f}")
 
-            # =========================================================
-            # Train
-            # =========================================================
-            trained_model, val_mse = train_rating_model(
-                model,
-                train_dataset,
-                valid_rating_dataset,
-                valid_df,
-                valid_usr_2_candidates,
-                f"{name}-cfg{config_idx}",
-                lr=config["lr"]
-            )
+        print("\n[Multi-K Validation]")
+        for k in EVAL_KS:
+            print(f"  K={k}: HR={valid_metrics[k]['hr']:.4f}, NDCG={valid_metrics[k]['ndcg']:.4f}")
 
-            # =========================================================
-            # Evaluate
-            # =========================================================
-            valid_metrics = evaluate_model(
-                trained_model,
-                valid_usr_2_candidates,
-                pd.concat([valid_df, test_df], ignore_index=True),
-                EVAL_KS,
-                DEVICE,
-                debug=True
-            )
-
-            test_metrics = evaluate_model(
-                trained_model,
-                test_usr_2_candidates,
-                pd.concat([valid_df, test_df], ignore_index=True),
-                EVAL_KS,
-                DEVICE,
-                debug=True
-            )
-
-            # =========================================================
-            # Extract Main Metrics
-            # =========================================================
-            valid_hr = valid_metrics[TOP_K]["hr"]
-            valid_ndcg = valid_metrics[TOP_K]["ndcg"]
-
-            test_hr = test_metrics[TOP_K]["hr"]
-            test_ndcg = test_metrics[TOP_K]["ndcg"]
-
-            # =========================================================
-            # Store Results
-            # =========================================================
-            result_row = {
-                "config_idx": config_idx,
-                "model": name,
-
-                **config,
-
-                "valid_mse": val_mse,
-
-                "valid_metrics": valid_metrics,
-                "test_metrics": test_metrics,
-
-                "valid_hr": valid_hr,
-                "valid_ndcg": valid_ndcg,
-
-                "test_hr": test_hr,
-                "test_ndcg": test_ndcg,
-            }
-
-            all_tuning_results.append(result_row)
-
-            # =========================================================
-            # Track Best Model
-            # =========================================================
-            if (
-                name not in best_per_model
-                or val_mse < best_per_model[name]["valid_mse"]
-            ):
-                best_per_model[name] = result_row.copy()
-
-            # =========================================================
-            # Pretty Print Summary
-            # =========================================================
-            print("\n[Validation]")
-            print(f"  MSE        : {val_mse:.6f}")
-            print(f"  HR@{TOP_K:<2}     : {valid_hr:.4f}")
-            print(f"  NDCG@{TOP_K:<2}   : {valid_ndcg:.4f}")
-
-            print("\n[Test]")
-            print(f"  HR@{TOP_K:<2}     : {test_hr:.4f}")
-            print(f"  NDCG@{TOP_K:<2}   : {test_ndcg:.4f}")
-
-            print("\n[Multi-K Validation]")
-            print(" ", format_multi_k(valid_metrics, EVAL_KS))
-
-            print("\n[Multi-K Test]")
-            print(" ", format_multi_k(test_metrics, EVAL_KS))
-
-            print("=" * 80)
+        print("\n[Multi-K Test]")
+        for k in EVAL_KS:
+            print(f"  K={k}: HR={test_metrics[k]['hr']:.4f}, NDCG={test_metrics[k]['ndcg']:.4f}")
+        print("=" * 80)
 
         with open(OUTPUT_DIR / "gridsearch_all_results.json", "w", encoding="utf-8") as f:
             json.dump(all_tuning_results, f, indent=2)
-
-    with open(OUTPUT_DIR / "gridsearch_all_results.json", "w", encoding="utf-8") as f:
-        json.dump(all_tuning_results, f, indent=2)
     with open(OUTPUT_DIR / "gridsearch_best_per_model.json", "w", encoding="utf-8") as f:
         json.dump(best_per_model, f, indent=2)
 
@@ -464,12 +562,16 @@ def main():
 
         print("Config")
         print(f"  Config ID     : {best['config_idx']}")
+        print(f"  Search Type   : {best['search_type']}")
         print(f"  Factor        : {best['factor']}")
         print(f"  Learning Rate : {best['lr']}")
-        print(f"  Dropout       : {best['dropout']}")
-        print(f"  SASRec Neg    : {best['sasrec_num_neg']}")
-        print(f"  Neighbor K    : {best['neighbor_k']}")
-        print(f"  Num Layers    : {best['num_layers']}")
+        if best["search_type"] == "grid_search":
+            print(f"  Dropout       : {best['dropout']}")
+            print(f"  SASRec Neg    : {best['sasrec_num_neg']}")
+            print(f"  Neighbor K    : {best['neighbor_k']}")
+            print(f"  Num Layers    : {best['num_layers']}")
+        else:
+            print("  Setting       : original paper hyperparameters")
 
         print("\nValidation")
         print(f"  MSE           : {best['valid_mse']:.4f}")
@@ -499,3 +601,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
