@@ -323,19 +323,15 @@ def main():
             model = NCF(
                 n_users,
                 n_items,
-                embedding_dim=BASELINE_CONFIG["factor"],
-                hidden_dims=[
-                    BASELINE_CONFIG["factor"] * 4,
-                    BASELINE_CONFIG["factor"] * 2,
-                    BASELINE_CONFIG["factor"],
-                ]
+                factor_num=BASELINE_CONFIG["factor"],
+                num_layers=BASELINE_CONFIG["num_layers"],
+                dropout=BASELINE_CONFIG["dropout"],
             )
         else:
             model = SASRecNCF(
                 user_emb,
                 item_emb,
                 hidden_dims=[
-                    BASELINE_CONFIG["factor"] * 4,
                     BASELINE_CONFIG["factor"] * 2,
                     BASELINE_CONFIG["factor"],
                 ],
@@ -455,7 +451,8 @@ def main():
 
         model = NeighborAware(
             user_emb, item_emb, user_neighbors, item_neighbors, n_users, n_items,
-            k=config["neighbor_k"], freeze_pretrained=False, dropout=config["dropout"]
+            k=config["neighbor_k"], freeze_pretrained=False,
+            dropout=config["dropout"], num_layers=config["num_layers"]
         )
 
         print("\n" + "=" * 80)
