@@ -5,7 +5,8 @@ import torch.nn as nn
 class NeighborAware(nn.Module):
 
     def __init__(self, user_emb, item_emb, user_neighbors, item_neighbors,
-                 n_users, n_items, k=5, freeze_pretrained=False, dropout=0.2):
+                 n_users, n_items, k=5, freeze_pretrained=False, dropout=0.2,
+                 hidden_dims=None):
         super().__init__()
         self.k = k
         emb_dim = user_emb.shape[1]
@@ -36,20 +37,19 @@ class NeighborAware(nn.Module):
         # MLP input: [u_context(emb_dim), i_context(emb_dim)] = 2*emb_dim
         mlp_input_dim = 2 * (k + 1) * emb_dim
 
-        self.mlp = nn.Sequential(
-            nn.Linear(mlp_input_dim, mlp_input_dim * 2 // 3),  # 384 → 256
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(mlp_input_dim * 2 // 3, mlp_input_dim // 3),  # 256 → 128
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(mlp_input_dim // 3, mlp_input_dim // 6),  # 128 → 64
-            nn.ReLU(),
-            nn.Dropout(dropout),
-        )
+        if hidden_dims is None:
+            hidden_dims = [mlp_input_dim // 2]
 
-        # separate prediction layer
-        self.predict_layer = nn.Linear(mlp_input_dim // 6, 1)
+        layers = []
+        input_dim = mlp_input_dim
+        for hidden_dim in hidden_dims:
+            layers.append(nn.Linear(input_dim, hidden_dim))
+            layers.append(nn.ReLU())
+            layers.append(nn.Dropout(dropout))
+            input_dim = hidden_dim
+
+        self.mlp = nn.Sequential(*layers)
+        self.predict_layer = nn.Linear(input_dim, 1)
 
         # Add the bias item (required for score prediction)
         self.user_bias = nn.Embedding(n_users + 1, 1, padding_idx=0)
