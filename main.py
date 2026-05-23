@@ -198,11 +198,13 @@ def plot_results(results, save_dir):
     save_dir = Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     factors = sorted(results.keys())
-    model_names = list(next(iter(results.values())).keys())
+    model_names = sorted({name for factor in factors for name in results[factor].keys()})
 
     plt.figure(figsize=(8, 5))
     for name in model_names:
-        plt.plot(factors, [results[f][name]["ndcg"] for f in factors], marker="o", label=name)
+        x = [f for f in factors if name in results[f]]
+        y = [results[f][name]["ndcg"] for f in x]
+        plt.plot(x, y, marker="o", label=name)
     plt.xlabel("Factor")
     plt.ylabel(f"NDCG@{TOP_K}")
     plt.title("NDCG Comparison across Factors")
@@ -213,13 +215,28 @@ def plot_results(results, save_dir):
 
     plt.figure(figsize=(8, 5))
     for name in model_names:
-        plt.plot(factors, [results[f][name]["hr"] for f in factors], marker="o", label=name)
+        x = [f for f in factors if name in results[f]]
+        y = [results[f][name]["hr"] for f in x]
+        plt.plot(x, y, marker="o", label=name)
     plt.xlabel("Factor")
     plt.ylabel(f"HR@{TOP_K}")
     plt.title("HR Comparison across Factors")
     plt.legend()
     plt.tight_layout()
     plt.savefig(save_dir / "hr_compare.png", dpi=200)
+    plt.close()
+
+    plt.figure(figsize=(8, 5))
+    for name in model_names:
+        x = [f for f in factors if name in results[f]]
+        y = [results[f][name]["mse"] for f in x]
+        plt.plot(x, y, marker="o", label=name)
+    plt.xlabel("Factor")
+    plt.ylabel("Validation MSE")
+    plt.title("Validation MSE Comparison across Factors")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig(save_dir / "mse_compare.png", dpi=200)
     plt.close()
 
 
@@ -541,8 +558,12 @@ def main():
         factor = row["factor"]
         name = row["model"]
         all_results.setdefault(factor, {})
-        if name not in all_results[factor] or row["valid_ndcg"] > all_results[factor][name]["ndcg"]:
-            all_results[factor][name] = {"hr": row["test_hr"], "ndcg": row["test_ndcg"]}
+        if name not in all_results[factor] or row["valid_mse"] < all_results[factor][name]["mse"]:
+            all_results[factor][name] = {
+                "hr": row["test_hr"],
+                "ndcg": row["test_ndcg"],
+                "mse": row["valid_mse"],
+            }
     with open(OUTPUT_DIR / "results_by_factor.json", "w", encoding="utf-8") as fp:
         json.dump(all_results, fp, indent=2)
     if all_results:
