@@ -40,7 +40,7 @@ SASREC_MAXLEN = 300
 SASREC_EPOCHS = 40
 SASREC_BATCH_SIZE = 128
 TOP_K = 10
-EVAL_KS = [5, 10, 20]
+EVAL_KS = [TOP_K]
 NUM_NEG_EVAL = 99
 RATING_THRESHOLD = 4
 MAX_HISTORY_LEN = 300
@@ -258,6 +258,9 @@ def main():
     df = reindex_ids(df)
     n_users, n_items = get_num_users_items(df)
     print(f"After reindexing: n_users={n_users}, n_items={n_items}")
+    print("\nTABLE 3. The statistics of preprocessed dataset.")
+    print(f"{'Dataset':<20}{'#users':<12}{'#items':<12}{'#interactions':<15}")
+    print(f"{'MovieLens-1M':<20}{n_users:<12}{n_items:<12}{len(df):<15}")
     train_df, valid_pos_df, valid_neg_df, test_pos_df, test_neg_df = ratio_split_with_eval_neg(df, rating_threshold=RATING_THRESHOLD)
     print(f"Split: #train={len(train_df)}, #valid_pos={len(valid_pos_df)}, #valid_neg={len(valid_neg_df)}, #test_pos={len(test_pos_df)}, #test_neg={len(test_neg_df)}")
     
@@ -418,13 +421,6 @@ def main():
         print(f"  HR@{TOP_K:<2}     : {test_hr:.4f}")
         print(f"  NDCG@{TOP_K:<2}   : {test_ndcg:.4f}")
 
-        print("\n[Multi-K Validation]")
-        for k in EVAL_KS:
-            print(f"  K={k}: HR={valid_metrics[k]['hr']:.4f}, NDCG={valid_metrics[k]['ndcg']:.4f}")
-
-        print("\n[Multi-K Test]")
-        for k in EVAL_KS:
-            print(f"  K={k}: HR={test_metrics[k]['hr']:.4f}, NDCG={test_metrics[k]['ndcg']:.4f}")
         print("=" * 80)
 
     grid_keys = list(PROPOSED_GRID.keys())
@@ -469,7 +465,8 @@ def main():
         model = NeighborAware(
             user_emb, item_emb, user_neighbors, item_neighbors, n_users, n_items,
             k=config["neighbor_k"], freeze_pretrained=False,
-            dropout=config["dropout"], num_layers=config["num_layers"]
+            dropout=config["dropout"],
+            hidden_dims=[config["factor"]] * config["num_layers"]
         )
 
         print("\n" + "=" * 80)
@@ -539,13 +536,6 @@ def main():
         print(f"  HR@{TOP_K:<2}     : {test_hr:.4f}")
         print(f"  NDCG@{TOP_K:<2}   : {test_ndcg:.4f}")
 
-        print("\n[Multi-K Validation]")
-        for k in EVAL_KS:
-            print(f"  K={k}: HR={valid_metrics[k]['hr']:.4f}, NDCG={valid_metrics[k]['ndcg']:.4f}")
-
-        print("\n[Multi-K Test]")
-        for k in EVAL_KS:
-            print(f"  K={k}: HR={test_metrics[k]['hr']:.4f}, NDCG={test_metrics[k]['ndcg']:.4f}")
         print("=" * 80)
 
         with open(OUTPUT_DIR / "gridsearch_all_results.json", "w", encoding="utf-8") as f:
@@ -603,17 +593,16 @@ def main():
         print("\nDetailed Metrics")
         print(f"{'K':<6}{'Valid HR':<12}{'Valid NDCG':<15}{'Test HR':<12}{'Test NDCG':<15}")
 
-        for k in [5, 10, 20]:
-            vm = best['valid_metrics'][k]
-            tm = best['test_metrics'][k]
+        vm = best['valid_metrics'][TOP_K]
+        tm = best['test_metrics'][TOP_K]
 
-            print(
-                f"{k:<6}"
-                f"{vm['hr']:<12.4f}"
-                f"{vm['ndcg']:<15.4f}"
-                f"{tm['hr']:<12.4f}"
-                f"{tm['ndcg']:<15.4f}"
-            )
+        print(
+            f"{TOP_K:<6}"
+            f"{vm['hr']:<12.4f}"
+            f"{vm['ndcg']:<15.4f}"
+            f"{tm['hr']:<12.4f}"
+            f"{tm['ndcg']:<15.4f}"
+        )
 
     print("\n" + "=" * 80)
 

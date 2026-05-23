@@ -6,7 +6,7 @@ class NeighborAware(nn.Module):
 
     def __init__(self, user_emb, item_emb, user_neighbors, item_neighbors,
                  n_users, n_items, k=5, freeze_pretrained=False, dropout=0.2,
-                 num_layers=2):
+                 hidden_dims=None):
         super().__init__()
         self.k = k
         emb_dim = user_emb.shape[1]
@@ -37,13 +37,16 @@ class NeighborAware(nn.Module):
         # MLP input: [u_context(emb_dim), i_context(emb_dim)] = 2*emb_dim
         mlp_input_dim = 2 * (k + 1) * emb_dim
 
+        if hidden_dims is None:
+            hidden_dims = [mlp_input_dim // 2]
+
         layers = []
         input_dim = mlp_input_dim
-        for _ in range(num_layers):
-            layers.append(nn.Linear(input_dim, input_dim // 2))
+        for hidden_dim in hidden_dims:
+            layers.append(nn.Linear(input_dim, hidden_dim))
             layers.append(nn.ReLU())
             layers.append(nn.Dropout(dropout))
-            input_dim = input_dim // 2
+            input_dim = hidden_dim
 
         self.mlp = nn.Sequential(*layers)
         self.predict_layer = nn.Linear(input_dim, 1)
